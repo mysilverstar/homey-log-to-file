@@ -3,6 +3,13 @@
   "version": "1.0.0",
   "description": "Capture stdout/stderr of Homey apps to a file",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "log-archive.js"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
   "author": "Robert Klep <robert@klep.name>",
   "license": "MIT",
   "engines": {
@@ -11,7 +18,7 @@
   "dependencies": {
     "hook-std": "^3.0.0",
     "semver": "^7.7.1",
-    "tar": "^7.5.22",
+    "tar-stream": "3.1.7",
     "winston": "^3.19.0"
   }
 }

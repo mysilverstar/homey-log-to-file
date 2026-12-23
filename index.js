@@ -1,7 +1,6 @@
 const crypto = require("crypto");
 const fs = require("node:fs/promises");
 const path = require("path");
-const tar = require("tar");
 const semver = require("semver");
 const winston = require("winston");
 
@@ -21,10 +20,6 @@ function getLogFilename(homeyId) {
   } catch (_) {
     return "app.log";
   }
-}
-
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 const DEFAULT_LOG_OPTIONS = {
@@ -69,13 +64,20 @@ function createFileLogger(logDirectory, options = {}) {
  * - std_*.log
  * - std.log*
  * - app.log* (커스텀 파일명 사용 시)
+ * - logs.tar.gz (기존 전송 실패 시 남은 임시 파일)
  */
 async function cleanLegacyLogs(logDirectory, filename = "app.log") {
-  const files = await fs.readdir(logDirectory);
+  const files = await fs.readdir(logDirectory, { withFileTypes: true });
   const cleanAppLog = filename !== "app.log";
 
-  for (const file of files) {
-    if (
+  for (const entry of files) {
+    const file = entry.name;
+    if (file === "logs.tar.gz" && file !== path.basename(filename) && entry.isFile()) {
+      // 남은 압축 파일을 지우지 못하더라도 새 로그 기록은 시작한다.
+      await fs.unlink(path.join(logDirectory, file)).catch(error => {
+        if (error.code !== "ENOENT") console.warn("[log] archive cleanup failed", error.code);
+      });
+    } else if (
       file.startsWith("std_") ||
       file.startsWith("std.log") ||
       (cleanAppLog && /^app\d*\.log$/.test(file))
@@ -107,40 +109,6 @@ async function hookStdoutToWinston(logger) {
       }
     }
   });
-}
-
-/* ======================================================
- * Log Compression (스냅샷)
- * ====================================================== */
-
-/**
- * 현재 존재하는 모든 Winston 로그 파일
- * - 지정된 파일명 기준 (기본: app.log)
- * - write 중이어도 그대로 압축 (스냅샷)
- */
-async function compressAllLogs(logDirectory, filename = "app.log") {
-  const { name, ext } = path.parse(filename);
-  const safeName = escapeRegex(name);
-  const safeExt = escapeRegex(ext);
-  const pattern = new RegExp(`^${safeName}\\d*${safeExt}$`);
-  const files = (await fs.readdir(logDirectory))
-    .filter(f => pattern.test(f));
-
-  if (files.length === 0) return null;
-
-  const outputFile = path.join(logDirectory, "logs.tar.gz");
-
-  await tar.c(
-    {
-      gzip: true,
-      file: outputFile,
-      cwd: logDirectory,
-      gzipOptions: { level: 9 },
-    },
-    files
-  );
-
-  return outputFile;
 }
 
 /* ======================================================
@@ -220,20 +188,15 @@ async function LogToFile(config) {
 
   async function sendLogs() {
     try {
-      const compressedFile = await compressAllLogs(logDirectory, filename);
+      const compressAllLogs = require("./log-archive");
+      const archive = await compressAllLogs(logDirectory, filename);
 
-      if (!compressedFile) {
+      if (!archive) {
         return { status: "empty", message: "No logs to send" };
       }
 
-      const fileBuffer = await fs.readFile(compressedFile);
       const formData = new FormData();
-
-      formData.append(
-        "logFile",
-        new Blob([fileBuffer], { type: "application/gzip" }),
-        "logs.tar.gz"
-      );
+      formData.append("logFile", archive, "logs.tar.gz");
 
       const response = await fetch(postUrl, {
         method: "POST",
@@ -249,9 +212,6 @@ async function LogToFile(config) {
         const text = await response.text().catch(() => "");
         throw new Error(`HTTP ${response.status} ${text}`);
       }
-
-      // ✔ 업로드 후 로컬 로그 유지
-      await fs.unlink(compressedFile);
 
       return { status: "success", message: "Logs sent successfully" };
     } catch (err) {
